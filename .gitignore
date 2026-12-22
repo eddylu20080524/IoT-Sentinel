@@ -1,0 +1,20 @@
+
+# Python 虛擬環境
+.venv/
+src/.venv/
+
+# Python 暫存檔
+__pycache__/
+*.pyc
+
+# 個人設定與敏感資料
+wifi_config.py
+.env
+
+# 感測器測試紀錄
+sensor_history.csv
+src/sensor_history.csv
+
+# 編輯器設定
+.vscode/
+.idea/
