@@ -11,7 +11,7 @@
         "id": "4a37d323c624e161",
         "type": "mqtt-broker",
         "name": "",
-        "broker": "192.168.137.191",
+        "broker": "mqtt.clearsky.idv.tw",
         "port": "1883",
         "clientid": "",
         "autoConnect": true,
@@ -137,8 +137,8 @@
         "type": "mqtt in",
         "z": "c0adbbeae770e5e6",
         "name": "\t接收感測資料",
-        "topic": "home/iot/device01/sensor",
-        "qos": "0",
+        "topic": "D1546569/aita/esp32/fridge/status",
+        "qos": "1",
         "datatype": "auto-detect",
         "broker": "4a37d323c624e161",
         "nl": false,
@@ -149,7 +149,8 @@
         "y": 200,
         "wires": [
             [
-                "97076e8e91e4315b"
+                "97076e8e91e4315b",
+                "eee24ef92c4c89f0"
             ]
         ]
     },
@@ -166,8 +167,7 @@
         "wires": [
             [
                 "59e03726ed2ffb48",
-                "647b035d61645243",
-                "1a3a96d0c84174a7"
+                "647b035d61645243"
             ]
         ]
     },
@@ -413,7 +413,7 @@
         ]
     },
     {
-        "id": "1a3a96d0c84174a7",
+        "id": "eee24ef92c4c89f0",
         "type": "debug",
         "z": "c0adbbeae770e5e6",
         "name": "debug 1",
@@ -421,16 +421,16 @@
         "tosidebar": true,
         "console": false,
         "tostatus": false,
-        "complete": "payload",
-        "targetType": "msg",
+        "complete": "true",
+        "targetType": "full",
         "statusVal": "",
         "statusType": "auto",
-        "x": 400,
-        "y": 60,
+        "x": 240,
+        "y": 100,
         "wires": []
     },
     {
-        "id": "ef127d97d32cbf2d",
+        "id": "d84953dabd8a8876",
         "type": "global-config",
         "env": [],
         "modules": {
