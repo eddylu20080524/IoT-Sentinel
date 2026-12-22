@@ -26,8 +26,6 @@
 
 | `home/iot/device01/sensor` | ESP32 → Python、Node-RED | JSON | 傳送溫度與濕度 |
 
-| `home/iot/device01/alarm` | Python → ESP32 | `ALARM\_ON` / `ALARM\_OFF` | 控制警報 |
-
 
 
 \## 3. 感測資料格式
@@ -66,15 +64,5 @@
 
 \- 濕度大於或等於 60%：濕度異常。
 
-\- 超過 30 秒沒有收到感測資料：判定設備可能離線。
 
-
-
-\## 6. 警報指令
-
-
-
-\- `ALARM\_ON`：開啟 ESP32 警報。
-
-\- `ALARM\_OFF`：關閉 ESP32 警報。
 
