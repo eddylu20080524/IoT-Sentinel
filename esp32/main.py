@@ -1,323 +1,92 @@
-import network
+"""ESP32:讀取 DHT11、超過門檻就警報、用 MQTT 發布資料。"""
 import time
-import machine
+import json
+import network
 import dht
-import ujson
+from machine import Pin, PWM
 from umqtt.simple import MQTTClient
 
-# ===== 1. 基本設定 =====
-from wifi_config import WIFI_SSID, WIFI_PASSWORD
-MQTT_SERVER = "192.168.137.191"
-MQTT_PORT = 1883
-CLIENT_ID = "ESP32_IOT_SENTINEL"
-
-TOPIC_SENSOR = b"home/iot/device01/sensor"
-TOPIC_ALARM = b"home/iot/device01/alarm"
-
-TEMP_LIMIT = 30
+# ===== 請填寫(上傳 GitHub 前務必清空)=====
+WIFI_SSID = "XXXXXXX"
+WIFI_PASSWORD = "XXXXXXX"
+MQTT_PASSWORD = "XXXXXX"
+# ========================================
+TOPIC = b"D1546569/aita/esp32/fridge/status"
+TEMP_LIMIT = 29
 HUMIDITY_LIMIT = 60
-SENSOR_INTERVAL = 10000
-RECONNECT_INTERVAL = 3000
-SENSOR_FAIL_LIMIT = 3
 
-# ===== 2. 硬體初始化 =====
-sensor = dht.DHT11(machine.Pin(4))
-red_led = machine.Pin(25, machine.Pin.OUT)
-green_led = machine.Pin(26, machine.Pin.OUT)
-buzzer = machine.PWM(machine.Pin(18), freq=1000, duty_u16=0)
-
+sensor = dht.DHT11(Pin(4))
+red_led = Pin(25, Pin.OUT, value=0)
+green_led = Pin(26, Pin.OUT, value=0)
+buzzer = PWM(Pin(18), freq=500, duty=0)  # 被動式蜂鳴器
 wlan = network.WLAN(network.STA_IF)
-mqtt_client = None
 
-red_led.value(0)
-green_led.value(0)
-buzzer.duty_u16(0)
 
-# ===== 3. 狀態變數 =====
-sensor_fail_count = 0
-sensor_fault = False
-env_alarm = False
-remote_alarm = False
-wifi_was_connected = False
+def set_alarm(state):
+    """控制紅燈、綠燈與蜂鳴器。"""
+    red_led.value(1 if state else 0)
+    green_led.value(0 if state else 1)
+    buzzer.duty(512 if state else 0)
 
-last_sensor_time = time.ticks_ms()
-last_wifi_attempt = 0
-last_mqtt_attempt = 0
 
-buzzer_mode = None
-buzzer_start = time.ticks_ms()
-buzzer_on = False
-
-# ===== 4. 蜂鳴器控制 =====
-def buzzer_off():
-    buzzer.duty_u16(0)
-
-def update_buzzer(now):
-    global buzzer_mode, buzzer_start, buzzer_on
-
-    if sensor_fault:
-        mode = "fault"
-        frequency = 500
-    elif env_alarm or remote_alarm:
-        mode = "alarm"
-        frequency = 1000
-    else:
-        mode = None
-
-    if mode != buzzer_mode:
-        buzzer_mode = mode
-        buzzer_start = now
-        buzzer_on = False
-        buzzer_off()
-
-    if mode is None:
-        return
-
-    elapsed = time.ticks_diff(now, buzzer_start)
-    should_be_on = elapsed % 1000 < 300
-
-    if should_be_on != buzzer_on:
-        buzzer_on = should_be_on
-        if buzzer_on:
-            buzzer.freq(frequency)
-            buzzer.duty_u16(32768)
-        else:
-            buzzer_off()
-
-# ===== 5. LED 控制 =====
-def update_led():
-    online = wlan.isconnected() and mqtt_client is not None
-
-    if sensor_fault or env_alarm or remote_alarm:
-        red_led.value(1)
-        green_led.value(0)
-    elif online:
-        red_led.value(0)
-        green_led.value(1)
-    else:
-        red_led.value(0)
-        green_led.value(0)
-
-# ===== 6. MQTT 接收指令 =====
-def mqtt_callback(topic, msg):
-    global remote_alarm
-
-    if topic == TOPIC_ALARM:
-        if msg == b"ALARM_ON":
-            remote_alarm = True
-            print("收到 Python 警報指令")
-        elif msg == b"ALARM_OFF":
-            remote_alarm = False
-            print("收到 Python 解除警報指令")
-
-# ===== 7. Wi-Fi 連線 =====
-def connect_wifi():
-    global last_wifi_attempt
-
-    if wlan.isconnected():
-        return
-
-    now = time.ticks_ms()
-    if time.ticks_diff(now, last_wifi_attempt) < RECONNECT_INTERVAL:
-        return
-
-    last_wifi_attempt = now
-
-    try:
-        if not wlan.active():
-            wlan.active(True)
-
-        print("正在連接 Wi-Fi...")
-        wlan.connect(WIFI_SSID, WIFI_PASSWORD)
-
-    except Exception as e:
-        print("Wi-Fi 連線錯誤:", e)
-
-# ===== 8. MQTT 連線 =====
-def disconnect_mqtt():
-    global mqtt_client
-
-    if mqtt_client is not None:
-        try:
-            mqtt_client.disconnect()
-        except Exception:
-            pass
-
-    mqtt_client = None
-
-def connect_mqtt():
-    global mqtt_client, last_mqtt_attempt, remote_alarm
-
-    if not wlan.isconnected() or mqtt_client is not None:
-        return
-
-    now = time.ticks_ms()
-    if time.ticks_diff(now, last_mqtt_attempt) < RECONNECT_INTERVAL:
-        return
-
-    last_mqtt_attempt = now
-
-    try:
-        print("正在連接 MQTT...")
-        client = MQTTClient(
-            CLIENT_ID,
-            MQTT_SERVER,
-            port=MQTT_PORT,
-            keepalive=30
-        )
-        client.set_callback(mqtt_callback)
-        client.connect()
-        client.subscribe(TOPIC_ALARM, qos=1)
-
-        mqtt_client = client
-        remote_alarm = False
-
-        print("MQTT 連線成功！")
-
-    except Exception as e:
-        print("MQTT 連線失敗:", e)
-        disconnect_mqtt()
-
-# ===== 9. 感測器讀取 =====
 def read_sensor():
-    global sensor_fail_count, sensor_fault, env_alarm
-
+    """讀取溫濕度,失敗回傳 None。"""
     try:
         sensor.measure()
-        temperature = sensor.temperature()
-        humidity = sensor.humidity()
+        return {"temperature": sensor.temperature(),
+                "humidity": sensor.humidity()}
+    except OSError as error:
+        print("感測器讀取失敗:", error)
+        return None
 
-        if not (-40 <= temperature <= 80 and 0 <= humidity <= 100):
-            raise ValueError("感測數值超出有效範圍")
 
-        sensor_fail_count = 0
-        sensor_fault = False
-        env_alarm = temperature >= TEMP_LIMIT or humidity >= HUMIDITY_LIMIT
-
-        return temperature, humidity
-
-    except Exception as e:
-        print("感測器讀取失敗，等待重試:", e)
-        time.sleep(1)
-
-        try:
-            sensor.measure()
-            temperature = sensor.temperature()
-            humidity = sensor.humidity()
-
-            if not (-40 <= temperature <= 80 and 0 <= humidity <= 100):
-                raise ValueError("感測數值超出有效範圍")
-
-            sensor_fail_count = 0
-            sensor_fault = False
-            env_alarm = temperature >= TEMP_LIMIT or humidity >= HUMIDITY_LIMIT
-
-            print("感測器重試成功！")
-            return temperature, humidity
-
-        except Exception as e:
-            sensor_fail_count += 1
-            print("重試失敗，連續失敗次數:", sensor_fail_count, e)
-
-            if sensor_fail_count >= SENSOR_FAIL_LIMIT:
-                if not sensor_fault:
-                    print("警告：DHT11 感測器故障！")
-                sensor_fault = True
-
-            return None, None
-
-# ===== 10. 發布感測資料 =====
-def publish_sensor(temperature, humidity):
-    if mqtt_client is None:
-        return
-
+def connect():
+    """連接 Wi-Fi 與 MQTT,回傳 client;失敗回傳 None。"""
     try:
-        data = {
-            "temperature": temperature,
-            "humidity": humidity
-        }
-
-        payload = ujson.dumps(data)
-        mqtt_client.publish(TOPIC_SENSOR, payload, qos=1)
-        print("已發布:", payload)
-
-    except Exception as e:
-        print("MQTT 發布失敗:", e)
-        disconnect_mqtt()
-
-# ===== 11. 主程式 =====
-def main():
-    global last_sensor_time, wifi_was_connected
-
-    print("===== IoT Sentinel 啟動 =====")
-    wlan.active(True)
-    connect_wifi()
-
-    while True:
-        now = time.ticks_ms()
-
-        # Wi-Fi 連線管理
+        wlan.active(True)
         if not wlan.isconnected():
-            disconnect_mqtt()
-            connect_wifi()
+            wlan.connect(WIFI_SSID, WIFI_PASSWORD)
+            for _ in range(20):
+                if wlan.isconnected():
+                    break
+                time.sleep(0.5)
+        if not wlan.isconnected():
+            print("Wi-Fi 連線失敗")
+            return None
+        client = MQTTClient("D1546569", "mqtt.clearsky.idv.tw", port=1883,
+                            user="aita", password=MQTT_PASSWORD, keepalive=60)
+        client.connect()
+        print("MQTT 已連線")
+        return client
+    except Exception as error:
+        print("連線失敗:", error)
+        return None
 
-        # Wi-Fi 狀態提醒
-        if wlan.isconnected() and not wifi_was_connected:
-            print("Wi-Fi 連線成功！")
-            wifi_was_connected = True
 
-        elif not wlan.isconnected() and wifi_was_connected:
-            print("Wi-Fi 已斷線！")
-            wifi_was_connected = False
-
-        # MQTT 連線管理
-        if wlan.isconnected() and mqtt_client is None:
-            connect_mqtt()
-
-        # MQTT 接收訊息
-        if mqtt_client is not None:
+def run():
+    """每 10 秒量測、判斷、發布;斷網時本機警報照常運作。"""
+    client = None
+    while True:
+        data = read_sensor()
+        if data:
+            alarm = (data["temperature"] > TEMP_LIMIT
+                     or data["humidity"] > HUMIDITY_LIMIT)
+            set_alarm(alarm)
+            print(data, "警報" if alarm else "正常")
+        if client is None:
+            client = connect()
+        if client and data:
             try:
-                mqtt_client.check_msg()
-            except Exception as e:
-                print("MQTT 接收錯誤:", e)
-                disconnect_mqtt()
+                client.publish(TOPIC, json.dumps(data))
+            except Exception as error:
+                print("發布失敗,下次重連:", error)
+                client = None
+        time.sleep(3)
 
-        # 每 10 秒讀取一次感測器
-        if time.ticks_diff(now, last_sensor_time) >= SENSOR_INTERVAL:
-            last_sensor_time = now
-            temperature, humidity = read_sensor()
 
-            if temperature is not None:
-                print("溫度:", temperature, "°C")
-                print("濕度:", humidity, "%")
-                publish_sensor(temperature, humidity)
-            else:
-                print("本次感測資料無效，不發布資料")
-
-        # 更新 LED 與蜂鳴器
-        now = time.ticks_ms()
-        update_led()
-        update_buzzer(now)
-
-        time.sleep_ms(50)
-
-# ===== 12. 啟動與停止清理 =====
-try:
-    main()
-
-except KeyboardInterrupt:
-    print("收到停止指令！")
-
-except Exception as e:
-    print("程式發生錯誤:", e)
-
-finally:
-    print("正在關閉硬體輸出...")
-
-    red_led.value(0)
-    green_led.value(0)
-    buzzer.duty_u16(0)
-    buzzer.deinit()
-
-    disconnect_mqtt()
-    print("硬體輸出已關閉！")
+if __name__ == "__main__":
+    try:
+        run()
+    finally:
+        set_alarm(False)  # 停止程式時關閉蜂鳴器
+        green_led.value(0)
